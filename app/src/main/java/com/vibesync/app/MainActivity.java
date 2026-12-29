@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     // a trailer's fullscreen (YouTube's ⤢ button): the video fills the screen, landscape, bars hidden
     private android.view.View fsView;
     private WebChromeClient.CustomViewCallback fsCb;
+    private android.webkit.ValueCallback<Uri[]> fileCb;
+    private static final int REQ_FILE_CHOOSER = 4102;
     private int fsOrient, fsUi;
     /** Shown over the page while it loads (Streamlit's grey screens, the half-built page), until the page says it's ready. */
     private android.view.View splash;
@@ -193,6 +195,22 @@ public class MainActivity extends Activity {
                 ((WebView.WebViewTransport) resultMsg.obj).setWebView(catcher);
                 resultMsg.sendToTarget();
                 return true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                try {
+                    Intent intent = params != null ? params.createIntent() : new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    if (intent.getType() == null || intent.getType().isEmpty()) intent.setType("*/*");
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    fileCb = null;
+                    return false;
+                }
             }
 
             /** YouTube's fullscreen button: play the trailer across the whole screen, sideways like the YouTube app. */
@@ -948,6 +966,22 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         web.saveState(outState);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE_CHOOSER) {
+            android.webkit.ValueCallback<Uri[]> cb = fileCb;
+            fileCb = null;
+            if (cb != null) {
+                Uri[] res = (resultCode == RESULT_OK && data != null)
+                        ? WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                        : null;
+                cb.onReceiveValue(res);
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override
