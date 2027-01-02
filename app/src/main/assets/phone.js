@@ -65,7 +65,9 @@
     picked.forEach(t => { if (!have.has(t.id)) r.appendChild(card(t)); });
   }
 
+  let _buildTimer = 0;
   function build() {
+    if (document.hidden) return;
     const h = hero(); if (!h) return;
     if (!row()) {
       const r = document.createElement("div"); r.id = "vsrow"; r.setAttribute("aria-label", "Spotlight");
@@ -74,9 +76,10 @@
     }
     if (!$("#vsscrubhint", h)) { const d = document.createElement("div"); d.id = "vsscrubhint"; d.textContent = "‹  Slide to browse  ›"; h.appendChild(d); }
     fill();
+    if (_buildTimer && picked.length >= MAX) { clearInterval(_buildTimer); _buildTimer = 0; }
   }
   build();
-  setInterval(build, 1200);                              // the page loads more rows / can rebuild the spotlight
+  _buildTimer = setInterval(build, 2500);              // more rows load later: stops automatically once row is full
 
   // ── tell the app when the home screen is ready, so its loading screen can go (no grey / half-built flashes) ──
   // ready = the spotlight has its posters and the first ones have drawn (or the sign-in screen is up);
@@ -190,7 +193,7 @@
     row.prepend(b);
   });
   add();
-  setInterval(add, 1000);                           // the Saved tab is rebuilt as things change
+  setInterval(() => { if (!document.hidden) add(); }, 1500);                           // the Saved tab is rebuilt as things change
   document.addEventListener("click", e => {
     const b = e.target.closest && e.target.closest(".vsupd"); if (!b) return;
     e.preventDefault(); e.stopPropagation();

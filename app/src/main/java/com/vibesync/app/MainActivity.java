@@ -100,6 +100,8 @@ public class MainActivity extends Activity {
     private static final String KEY_DIRECT_FAIL = "direct_fail_at";
     /** The page in the main frame; the JS bridge only answers while it's the VibeSync site. */
     private volatile String mainUrl = "";
+    private volatile boolean isInForeground = false, needsReload = false, offlineRetried = false;
+    private long resumedAt = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,7 +131,11 @@ public class MainActivity extends Activity {
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 try { if (view.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) view.getParent()).removeView(view); } catch (Exception ignored) { }
                 try { view.destroy(); } catch (Exception ignored) { }
-                if (view == web) { web = null; recreate(); }
+                if (view == web) {
+                    web = null;
+                    if (isInForeground) recreate();
+                    else needsReload = true;
+                }
                 return true;
             }
 
@@ -160,6 +166,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (url != null && isAppUrl(Uri.parse(url))) {
+                    offlineRetried = false;
                     view.evaluateJavascript(HIDE_HOST_BADGES, null);
                     if (phoneInject == null) phoneInject = buildPhoneInject();
                     view.evaluateJavascript(phoneInject, null);
@@ -170,6 +177,11 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame()) return;
                 if (triedDirect && !fellBack) { fallBack(); return; }
+                if (!offlineRetried && System.currentTimeMillis() - resumedAt < 10_000L) {
+                    offlineRetried = true;
+                    ui.postDelayed(() -> { if (web != null && isInForeground) web.reload(); }, 900);
+                    return;
+                }
                 showOffline();
             }
 
@@ -348,11 +360,46 @@ public class MainActivity extends Activity {
             getSharedPreferences(Bridge.PREFS, MODE_PRIVATE).edit().putString("open", id).apply();
     }
 
+    private long pausedAt = 0L;
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        isInForeground = false;
+        pausedAt = System.currentTimeMillis();
+        if (web != null) web.onPause();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        isInForeground = true;
+        resumedAt = System.currentTimeMillis();
+        offlineRetried = false;
         clearNudge();                                  // back in VibeSync: the "Picked your profile?" notification has done its job
         Updater.maybeCheck(this);                      // offers a newer VibeSync in a popup (every few hours)
+        if (needsReload || web == null) {
+            needsReload = false;
+            recreate();
+            return;
+        }
+        web.onResume();
+        web.resumeTimers();
+        if (pausedAt > 0 && resumedAt - pausedAt > 20_000L && !appUrl.isEmpty()) {
+            // Back after background sleep: if Streamlit lost its WebSocket or went blank, quietly reload instead of freezing
+            ui.postDelayed(() -> {
+                if (web == null || !isInForeground) return;
+                web.evaluateJavascript(
+                        "(function(){var f=document.querySelector('iframe');var txt=(document.body&&document.body.innerText)||'';"
+                                + "var bad=/connection error|couldn.t reach|session.*expired|please wait/i.test(txt);"
+                                + "return (!f||bad)?'reload':'ok';})()",
+                        v -> {
+                            if (v != null && v.contains("reload") && web != null) {
+                                web.loadUrl(startUrl(appUrl));
+                            }
+                        });
+            }, 350);
+        }
     }
 
     private SharedPreferences prefs() {
@@ -402,15 +449,14 @@ public class MainActivity extends Activity {
      * that corner of the outer page (never the app's iframe itself), and keep doing so as it re-renders.
      */
     private static final String HIDE_HOST_BADGES = "(function(){if(window.__vsBadges)return;window.__vsBadges=1;"
-            + "var st=document.createElement('style');st.textContent='[class*=\"viewerBadge\"],[class*=\"profileContainer\"]{display:none!important}';"
+            + "var st=document.createElement('style');st.textContent='[class*=\"viewerBadge\"],[class*=\"profileContainer\"],[data-testid=\"stStatusWidget\"],[data-testid=\"stConnectionStatus\"]{display:none!important}';"
             + "(document.head||document.documentElement).appendChild(st);"
-            + "function sweep(){var w=innerWidth,h=innerHeight;var all=document.body?document.body.querySelectorAll('*'):[];"
+            + "function sweep(){if(document.hidden||!document.body)return;var w=innerWidth,h=innerHeight,all=document.body.children;"
             + "for(var i=0;i<all.length;i++){var e=all[i];if(e.tagName==='IFRAME'||e.querySelector('iframe'))continue;"
             + "var p=getComputedStyle(e).position;if(p!=='fixed'&&p!=='absolute')continue;var r=e.getBoundingClientRect();"
             + "if(r.width>0&&r.width<w*0.6&&r.height<h*0.3&&r.bottom>h-160&&r.left>w*0.3)e.style.setProperty('display','none','important');}}"
-            + "sweep();var n=0,t=setInterval(function(){sweep();if(++n>40)clearInterval(t);},500);"
-            + "if(document.body)new MutationObserver(function(){clearTimeout(window.__vsT);window.__vsT=setTimeout(sweep,150);})"
-            + ".observe(document.body,{childList:true,subtree:true});})();";
+            + "sweep();var n=0,t=setInterval(function(){sweep();if(++n>12)clearInterval(t);},1000);"
+            + "})();";
 
     private String phoneInject;
 
@@ -901,7 +947,7 @@ public class MainActivity extends Activity {
         hideSplash();
         String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
-                + "background:radial-gradient(90% 55% at 50% 0%,rgba(255,181,71,.28),transparent 70%),#0D0A12;"
+                + "background:#000000;"
                 + "color:#F6F2EC;font-family:sans-serif;text-align:center;padding:24px;box-sizing:border-box'><div>"
                 + "<div style='font-size:56px'>" + emoji + "</div>"
                 + "<h1 style='font-size:34px;font-weight:900;letter-spacing:-.03em;margin:14px 0 8px'>Vibe<span style='color:#FFB547'>Sync</span></h1>"
